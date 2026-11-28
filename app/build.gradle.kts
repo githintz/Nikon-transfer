@@ -1,6 +1,7 @@
 // AGP 9 compiles Kotlin itself ("built-in Kotlin"), so no org.jetbrains.kotlin.android plugin.
 plugins {
-    alias(libs.plugins.android.application)
+    // Already on the root classpath (see settings.gradle.kts), so no version here.
+    id("com.android.application")
 }
 
 // CI passes -PversionName=1.2.3 -PversionCode=42 for tagged releases.

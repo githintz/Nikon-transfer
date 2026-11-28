@@ -1,6 +1,6 @@
 [versions]
 # Toolchain (verified stable, Nov 2026)
-agp = "9.5.0"
+agp = "9.5.0"  # applied via settings.gradle.kts, see the note there
 kotlin = "2.4.20"
 coroutines = "1.11.0"
 junit = "5.13.4"
@@ -13,5 +13,4 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 
 [plugins]
-android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
