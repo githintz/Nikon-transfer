@@ -11,7 +11,12 @@ val appVersionCode = providers.gradleProperty("versionCode").map { it.toInt() }.
 
 android {
     namespace = "com.githin.nikontransfer"
-    compileSdk = 37
+    // Current Compose (BOM 2026.11) needs the 37.1+ minor SDK; 37.2 is the latest.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.githin.nikontransfer"
