@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Publish the debug APK as a GitHub pre-release (for installing on a phone)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -20,6 +25,10 @@ jobs:
     name: Test and build
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write # only used by the pre-release step
+    env:
+      DEV_VERSION: 0.1.0-dev.${{ github.run_number }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,7 +46,9 @@ jobs:
         run: ./gradlew --stacktrace -Pshutterlink.requireApp test
 
       - name: Build debug APK
-        run: ./gradlew --stacktrace -Pshutterlink.requireApp :app:assembleDebug
+        run: >
+          ./gradlew --stacktrace -Pshutterlink.requireApp :app:assembleDebug
+          -PversionName=${{ env.DEV_VERSION }} -PversionCode=${{ github.run_number }}
 
       - name: Build CLI jar
         run: ./gradlew :ptpip-cli:fatJar
@@ -62,3 +73,25 @@ jobs:
           name: shutterlink-cli
           path: ptpip-cli/build/libs/shutterlink-cli.jar
           if-no-files-found: error
+
+      # Dev builds as pre-releases, so the APK can be downloaded and installed straight from a phone.
+      - name: Publish pre-release
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.prerelease) ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="shutterlink-${DEV_VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          cat > notes.md <<NOTES
+          Development build ${DEV_VERSION} from commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}).
+
+          **Install on your phone:** tap \`${apk}\` below, open it, and allow installs from your browser if Android asks.
+          Dev builds are signed with the same debug key, so each one installs over the previous one.
+          NOTES
+          gh release create "dev-${{ github.run_number }}" "$apk" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Dev build ${DEV_VERSION}" \
+            --notes-file notes.md

@@ -3,4 +3,5 @@
 // :app so that JVM-only builds never need to resolve it.
 plugins {
     alias(libs.plugins.kotlin.jvm) apply false
+    alias(libs.plugins.kotlin.compose) apply false
 }
