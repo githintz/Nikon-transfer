@@ -20,12 +20,12 @@ captures/
 
 # Signing: never commit keystores or credentials
 *.jks
-# The shared *debug* key is committed on purpose so CI builds can update each other in place.
-!app/debug.keystore
 *.keystore
 *.p12
 keystore.properties
 signing.properties
+# The shared *debug* key is committed on purpose so CI builds can update each other in place.
+!app/debug.keystore
 
 # OS
 .DS_Store
