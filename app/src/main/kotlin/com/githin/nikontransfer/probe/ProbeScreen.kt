@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,16 +30,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -53,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.githin.nikontransfer.BuildConfig
 import com.githin.nikontransfer.connectivity.WifiSecurity
 import com.githin.nikontransfer.diagnostics.LogSharing
+import kotlinx.coroutines.launch
 
 private val OkGreen = Color(0xFF66BB6A)
 private val FailRed = Color(0xFFEF5350)
@@ -64,17 +70,52 @@ fun ProbeScreen(vm: ProbeViewModel = viewModel()) {
     val context = LocalContext.current
     val s = state.settings
 
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val ssidFocus = remember { FocusRequester() }
+
+    // Both the probe and the network scan need the Wi-Fi permission; remember which one asked.
+    var afterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        // Run either way: if a permission was denied, the log will show what failed.
-        vm.run()
+        // Continue either way: if a permission was denied, the log will show what failed.
+        afterPermission?.invoke()
+        afterPermission = null
     }
-    fun startProbe() {
+    fun withWifiPermission(action: () -> Unit) {
         val perms = if (Build.VERSION.SDK_INT >= 33) {
             arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
+        afterPermission = action
         permissionLauncher.launch(perms)
+    }
+    fun startProbe() = withWifiPermission { vm.run() }
+    fun editProfile() {
+        vm.updateSettings { it.copy(mode = ProbeMode.JOIN_CAMERA_WIFI) }
+        scope.launch {
+            scroll.animateScrollTo(0)
+            runCatching { ssidFocus.requestFocus() }
+        }
+    }
+
+    state.nearbySsids?.let { list ->
+        AlertDialog(
+            onDismissRequest = vm::dismissNearby,
+            title = { Text("Nearby Wi-Fi networks") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (list.isEmpty()) Text("No networks found. Is the camera's Wi-Fi on? Android limits how often apps can scan.")
+                    list.forEach { ssid ->
+                        TextButton(onClick = {
+                            vm.updateSettings { it.copy(ssid = ssid) }
+                            vm.dismissNearby()
+                        }) { Text(ssid) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::dismissNearby) { Text("Close") } },
+        )
     }
 
     Scaffold(
@@ -85,15 +126,27 @@ fun ProbeScreen(vm: ProbeViewModel = viewModel()) {
                 .fillMaxSize()
                 .padding(padding)
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Tests the connection to your camera step by step. On the Z8: Network menu → Connect to smart device → " +
-                    "Wi-Fi connection, then enter the SSID and password it shows.",
+                "Tests the connection to your camera step by step and records a protocol log to share.",
                 style = MaterialTheme.typography.bodyMedium,
             )
+            SetupChecklist()
+
+            Text("Camera network type", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CameraProfileType.entries.forEach { t ->
+                    FilterChip(
+                        selected = s.profileType == t,
+                        onClick = { vm.updateSettings { it.copy(profileType = t) } },
+                        label = { Text(t.label) },
+                        enabled = !state.running,
+                    )
+                }
+            }
 
             // ---- Settings
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -118,7 +171,12 @@ fun ProbeScreen(vm: ProbeViewModel = viewModel()) {
                     label = { Text("Camera Wi-Fi name (SSID)") },
                     singleLine = true,
                     enabled = !state.running,
-                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = {
+                        TextButton(onClick = { withWifiPermission { vm.scanNearby() } }, enabled = !state.running && !state.scanning) {
+                            Text(if (state.scanning) "Scanning…" else "Pick")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().focusRequester(ssidFocus),
                 )
                 var showPassword by remember { mutableStateOf(false) }
                 OutlinedTextField(
@@ -199,12 +257,28 @@ fun ProbeScreen(vm: ProbeViewModel = viewModel()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(outcome, fontWeight = FontWeight.SemiBold)
                         state.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
                         Text("Please share the log either way.", style = MaterialTheme.typography.bodySmall)
+                        if (state.failureAction == FailureAction.EDIT_PROFILE && !state.running) {
+                            OutlinedButton(onClick = ::editProfile) { Text("Edit profile") }
+                        }
                     }
                 }
             }
 
             // ---- Log
+            OutlinedTextField(
+                value = s.testerNote,
+                onValueChange = { v -> vm.updateSettings { it.copy(testerNote = v) } },
+                label = { Text("Tester note (added to the log)") },
+                placeholder = { Text("e.g. what the camera screen showed during the handshake") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Hex-dump every packet", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = s.hexAllPackets, onCheckedChange = { v -> vm.updateSettings { it.copy(hexAllPackets = v) } })
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = { LogSharing.share(context, vm.logHeader(), vm.logger.exportText()) },
@@ -282,6 +356,34 @@ private fun MonoBlock(text: String) {
                     .padding(8.dp)
                     .horizontalScroll(rememberScrollState()),
             )
+        }
+    }
+}
+
+@Composable
+private fun SetupChecklist() {
+    var open by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Set up the Z8 for computer mode", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "Show") }
+            }
+            if (open) {
+                listOf(
+                    "PTP/IP (port 15740) is served in \"Connect to computer\" mode. \"Connect to smart device\" " +
+                        "(SnapBridge) refuses it.",
+                    "1. On the camera: Network menu → Connect to smart device → set Wi-Fi/Bluetooth off, so it " +
+                        "doesn't hold the Wi-Fi (only one connection type is active at a time).",
+                    "2. Network menu → Connect to computer → Network settings → Create profile → Connection wizard.",
+                    "3. Choose direct connection to computer (Wi-Fi access point mode) and finish the wizard.",
+                    "4. Note the SSID and password (encryption key) the camera shows for that profile.",
+                    "5. Make sure Connect to computer is enabled and that profile is selected.",
+                    "6. Here: choose \"Computer (access point)\", tap Pick to select the camera's network (or type it), " +
+                        "enter the password, and run the probe.",
+                    "Menu names can differ slightly between firmware versions. Note anything the camera shows in the tester note.",
+                ).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
         }
     }
 }

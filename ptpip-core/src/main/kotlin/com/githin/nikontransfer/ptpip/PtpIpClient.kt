@@ -224,7 +224,22 @@ class PtpIpClient(
             throw PtpException.Timeout(stage, "TCP connect to $addr", config.connectTimeoutMs.toLong())
         } catch (e: IOException) {
             runCatching { s.close() }
-            throw PtpException.ConnectFailed(stage, e)
+            throw classifyConnectError(stage, addr, e)
+        }
+    }
+
+    private fun classifyConnectError(stage: ConnectionStage, addr: InetSocketAddress, e: IOException): PtpException {
+        val host = addr.address?.hostAddress ?: addr.hostString
+        val msg = (e.message ?: "").lowercase()
+        return when {
+            e is java.net.ConnectException && ("refused" in msg || "econnrefused" in msg) ->
+                PtpException.PortClosed(stage, host, addr.port, e)
+            e is java.net.NoRouteToHostException || "ehostunreach" in msg || "enetunreach" in msg ||
+                "no route to host" in msg || "network is unreachable" in msg ->
+                PtpException.HostUnreachable(stage, host, e)
+            e is SocketTimeoutException || "etimedout" in msg ->
+                PtpException.Timeout(stage, "TCP connect to $addr", config.connectTimeoutMs.toLong())
+            else -> PtpException.ConnectFailed(stage, e)
         }
     }
 
@@ -234,7 +249,8 @@ class PtpIpClient(
         while (true) {
             try {
                 return openSocket(addr, ConnectionStage.EVENT_CONNECT)
-            } catch (e: PtpException.ConnectFailed) {
+            } catch (e: PtpException) {
+                if (e !is PtpException.ConnectFailed && e !is PtpException.PortClosed) throw e
                 if (++attempt > 3) throw e
                 note("Event channel connect failed (${e.cause?.message}); retry $attempt/3")
                 Thread.sleep(200L * attempt)

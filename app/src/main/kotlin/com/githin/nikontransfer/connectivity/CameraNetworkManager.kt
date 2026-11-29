@@ -10,7 +10,12 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import com.githin.nikontransfer.ptpip.transport.SocketProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
@@ -19,7 +24,8 @@ import kotlin.coroutines.resumeWithException
 
 enum class WifiSecurity { WPA2, WPA3, OPEN }
 
-class WifiJoinException(message: String) : Exception(message)
+/** Joining the camera Wi-Fi failed. [elapsedMs] tells an instant reject from a scan timeout. */
+class WifiJoinException(val ssid: String, val elapsedMs: Long, message: String) : Exception(message)
 
 /**
  * A held connection to the camera's Wi-Fi. The network stays up only while the request
@@ -30,8 +36,14 @@ class CameraNetworkLease internal constructor(
     val network: Network,
     private val onClose: () -> Unit,
 ) : AutoCloseable {
-    @Volatile var lost = false
-        internal set
+    private val _lost = MutableStateFlow(false)
+
+    /** Becomes true when Android reports the network lost (onLost). Nothing else aborts a probe. */
+    val lost: StateFlow<Boolean> = _lost.asStateFlow()
+
+    internal fun markLost() {
+        _lost.value = true
+    }
 
     /** Sockets from here are bound to the camera network, never to mobile data. */
     val socketProvider: SocketProvider = NetworkSocketProvider(network)
@@ -43,6 +55,7 @@ class CameraNetworkLease internal constructor(
 class NetworkSocketProvider(private val network: Network) : SocketProvider {
     override fun createSocket(): Socket = network.socketFactory.createSocket()
     override fun resolve(host: String): InetAddress = network.getByName(host)
+    override fun createDatagramSocket(): DatagramSocket = DatagramSocket().also { network.bindSocket(it) }
 }
 
 /** Facts about a Wi-Fi network, shown in the log and used to find the camera's IP. */
@@ -66,10 +79,17 @@ class CameraNetworkManager(context: Context) {
     private val cm = appContext.getSystemService(ConnectivityManager::class.java)
     private val wifi = appContext.getSystemService(WifiManager::class.java)
 
+    /** The callback of the request currently in flight or held, so a new request can replace it cleanly. */
+    @Volatile private var activeCallback: ConnectivityManager.NetworkCallback? = null
+
     /**
      * Asks Android to join the camera's access point with [WifiNetworkSpecifier]. Android shows
-     * its own "connect to device" dialog the first time. The returned network has no internet,
-     * which is fine: we bind our sockets to it explicitly.
+     * its own "connect to device" dialog. The returned network has no internet, which is fine:
+     * we bind our sockets to it explicitly.
+     *
+     * Android sometimes rejects a specifier request instantly (a few ms, no dialog), e.g. right
+     * after a previous request. When `onUnavailable` comes back in under a second we wait 1.5 s
+     * and retry once.
      */
     suspend fun joinCameraAccessPoint(
         ssid: String,
@@ -77,7 +97,29 @@ class CameraNetworkManager(context: Context) {
         security: WifiSecurity,
         timeoutMs: Int = 60_000,
         log: (String) -> Unit,
+    ): CameraNetworkLease {
+        try {
+            return requestOnce(ssid, password, security, timeoutMs, log)
+        } catch (e: WifiJoinException) {
+            if (e.elapsedMs >= 1_000) throw e
+            log("Wi-Fi: instant reject after ${e.elapsedMs}ms, retrying once in 1.5s")
+            delay(1_500)
+            return requestOnce(ssid, password, security, timeoutMs, log)
+        }
+    }
+
+    private suspend fun requestOnce(
+        ssid: String,
+        password: String,
+        security: WifiSecurity,
+        timeoutMs: Int,
+        log: (String) -> Unit,
     ): CameraNetworkLease = suspendCancellableCoroutine { cont ->
+        // Never stack requests: drop whatever an earlier attempt left behind.
+        activeCallback?.let {
+            log("Wi-Fi: releasing previous network request first")
+            unregister(it)
+        }
         val specifier = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
             when (security) {
                 WifiSecurity.WPA2 -> setWpa2Passphrase(password)
@@ -91,10 +133,12 @@ class CameraNetworkManager(context: Context) {
             .setNetworkSpecifier(specifier)
             .build()
 
+        val t0 = System.nanoTime()
+        fun elapsed() = (System.nanoTime() - t0) / 1_000_000
         var lease: CameraNetworkLease? = null
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                log("Wi-Fi: network available ($network)")
+                log("Wi-Fi: network available ($network) after ${elapsed()}ms")
                 if (lease == null) {
                     val l = CameraNetworkLease(network) { unregister(this) }
                     lease = l
@@ -103,32 +147,33 @@ class CameraNetworkManager(context: Context) {
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                // Logged only. Validation flipping etc. must never tear down a connection attempt.
                 log("Wi-Fi: capabilities internet=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
-                    "validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)}")
+                    "validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} (ignored)")
             }
 
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                log("Wi-Fi: link ${describe(lp, null)}")
+                log("Wi-Fi: link ${describe(lp)}")
             }
 
             override fun onUnavailable() {
-                log("Wi-Fi: request unavailable (declined, wrong password, camera not found, or timed out)")
+                val ms = elapsed()
+                val kind = if (ms < 1_000) "instant reject" else "not found / declined / timed out"
+                log("Wi-Fi: request unavailable after ${ms}ms ($kind)")
+                unregister(this)
                 if (cont.isActive) {
                     cont.resumeWithException(
-                        WifiJoinException(
-                            "Could not join \"$ssid\". Check the camera's Wi-Fi is on, the SSID/password/security, " +
-                                "and that you tapped Connect in Android's dialog.",
-                        ),
+                        WifiJoinException(ssid, ms, "Could not join \"$ssid\" ($kind after ${ms}ms)."),
                     )
                 }
-                unregister(this)
             }
 
             override fun onLost(network: Network) {
                 log("Wi-Fi: network LOST ($network)")
-                lease?.lost = true
+                lease?.markLost()
             }
         }
+        activeCallback = callback
         log("Wi-Fi: requesting network ssid=\"$ssid\" security=$security (timeout ${timeoutMs / 1000}s)")
         cm.requestNetwork(request, callback, timeoutMs)
         cont.invokeOnCancellation { unregister(callback) }
@@ -136,7 +181,28 @@ class CameraNetworkManager(context: Context) {
 
     private fun unregister(cb: ConnectivityManager.NetworkCallback) {
         runCatching { cm.unregisterNetworkCallback(cb) }
+        if (activeCallback === cb) activeCallback = null
     }
+
+    /**
+     * SSIDs of nearby networks, strongest first, camera-looking names first. Triggers a scan
+     * (Android throttles these, so results may be a little old). Needs the Wi-Fi permission.
+     */
+    @Suppress("DEPRECATION")
+    suspend fun nearbySsids(): List<String> {
+        runCatching { wifi.startScan() }
+        delay(2_500)
+        val results = runCatching { wifi.scanResults }.getOrDefault(emptyList())
+        return results
+            .sortedByDescending { it.level }
+            .map { it.SSID.removeSurrounding("\"") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sortedByDescending { looksLikeCamera(it) }
+    }
+
+    private fun looksLikeCamera(ssid: String) =
+        listOf("NIKON", "Z_8", "Z8", "Z 8").any { ssid.contains(it, ignoreCase = true) }
 
     /** For when the phone is already joined to the camera's Wi-Fi in system settings. */
     @Suppress("DEPRECATION")
@@ -159,7 +225,7 @@ class CameraNetworkManager(context: Context) {
         )
     }
 
-    private fun describe(lp: LinkProperties, caps: NetworkCapabilities?): String =
+    private fun describe(lp: LinkProperties): String =
         "iface=${lp.interfaceName} addrs=${lp.linkAddresses} routes=${lp.routes.map { "${it.destination}->${it.gateway}" }}" +
             (if (Build.VERSION.SDK_INT >= 30) " dhcp=${lp.dhcpServerAddress?.hostAddress}" else "")
 

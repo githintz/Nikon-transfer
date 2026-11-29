@@ -187,8 +187,26 @@ private suspend fun probe(config: PtpIpConfig, logger: ProtocolLogger): Int {
         client.close()
         println("\nProbe FAILED: ${e.message}")
         hint(e)?.let { println("Hint: $it") }
+        if (e is PtpException.PortClosed) diagnose(config.host, logger)
         1
     }
+}
+
+/** After a refusal: which ports does the camera answer, and what does it advertise over mDNS? */
+private suspend fun diagnose(host: String, logger: ProtocolLogger) {
+    fun note(m: String) {
+        println("  $m")
+        if (logger.enabled) {
+            logger.log(com.githin.nikontransfer.ptpip.log.LogEntry(java.time.Instant.now(), 0, "cli",
+                com.githin.nikontransfer.ptpip.log.Direction.INFO, null, null, m))
+        }
+    }
+    println("\nDiagnostics:")
+    val ports = com.githin.nikontransfer.ptpip.diagnostics.PortSweep.sweep(
+        com.githin.nikontransfer.ptpip.transport.SocketProvider.DEFAULT, host)
+    note("Port sweep on $host: ${ports.joinToString(" ")}")
+    com.githin.nikontransfer.ptpip.diagnostics.Mdns.query(
+        com.githin.nikontransfer.ptpip.transport.SocketProvider.DEFAULT, directTo = host) { note(it) }
 }
 
 private suspend fun events(config: PtpIpConfig, logger: ProtocolLogger): Int {
@@ -211,6 +229,9 @@ private suspend fun events(config: PtpIpConfig, logger: ProtocolLogger): Int {
 }
 
 private fun hint(e: PtpException): String? = when (e) {
+    is PtpException.PortClosed ->
+        "Camera reachable but not accepting PTP/IP connections. On the Z8 use Network -> Connect to computer " +
+            "(Wi-Fi access point mode), not 'Connect to smart device' (SnapBridge)."
     is PtpException.ConnectFailed, is PtpException.Timeout ->
         if ((e as? PtpException.Timeout)?.stage == ConnectionStage.INIT_COMMAND) {
             "The camera accepted TCP but never answered the handshake. Check the camera screen for a " +

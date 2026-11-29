@@ -112,13 +112,15 @@ class HandshakeIntegrationTest {
     }
 
     @Test
-    fun `nothing listening gives ConnectFailed at TCP stage`() = runBlocking {
+    fun `refused connection is reported as PortClosed`() = runBlocking {
         val cam = camera()
         val port = cam.port
         cam.close()
         val c = PtpIpClient(PtpIpConfig("127.0.0.1", port, identity, connectTimeoutMs = 1_000)).also { clients += it }
-        val e = assertFailsWith<PtpException.ConnectFailed> { c.connect() }
+        val e = assertFailsWith<PtpException.PortClosed> { c.connect() }
         assertEquals(ConnectionStage.TCP_CONNECT, e.stage)
+        assertEquals(port, e.port)
+        assertTrue("not accepting PTP/IP" in e.message!!)
     }
 
     @Test

@@ -154,7 +154,7 @@ class PtpIpChannel(
                 packetType = type,
                 length = length,
                 message = message,
-                hex = if (logger.captureHex && bytes != null) bytes.toHex(64) else null,
+                hex = if (bytes != null && (logger.captureHex || type in ALWAYS_HEX)) bytes.toHex(64) else null,
             ),
         )
     }
@@ -167,5 +167,10 @@ class PtpIpChannel(
     companion object {
         /** Control packets are tiny; anything bigger than this is not a control packet. */
         const val MAX_CONTROL_BODY = 16 * 1024 * 1024
+
+        /** Handshake packets are rare and the most useful to see byte-for-byte. */
+        private val ALWAYS_HEX = setOf(
+            "INIT_COMMAND_REQUEST", "INIT_COMMAND_ACK", "INIT_EVENT_REQUEST", "INIT_EVENT_ACK", "INIT_FAIL",
+        )
     }
 }

@@ -1,5 +1,6 @@
 package com.githin.nikontransfer.ptpip.transport
 
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Socket
 
@@ -13,6 +14,9 @@ import java.net.Socket
 interface SocketProvider {
     fun createSocket(): Socket
     fun resolve(host: String): InetAddress = InetAddress.getByName(host)
+
+    /** Creates a UDP socket on the same network (used for mDNS diagnostics). */
+    fun createDatagramSocket(): DatagramSocket = DatagramSocket()
 
     companion object {
         /** Plain JVM sockets on the default route (CLI, tests). */

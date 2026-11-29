@@ -6,6 +6,12 @@ import com.githin.nikontransfer.ptpip.ip.Guid
 
 enum class ProbeMode { JOIN_CAMERA_WIFI, USE_CURRENT_WIFI }
 
+/** Which of the Z8's (mutually exclusive) Wi-Fi modes this network belongs to. */
+enum class CameraProfileType(val label: String) {
+    SMART_DEVICE("Smart device (SnapBridge)"),
+    COMPUTER_AP("Computer (access point)"),
+}
+
 data class ProbeSettings(
     val mode: ProbeMode = ProbeMode.JOIN_CAMERA_WIFI,
     val ssid: String = "",
@@ -14,6 +20,11 @@ data class ProbeSettings(
     /** Blank = detect from the Wi-Fi network (DHCP server / gateway), falling back to 192.168.1.1. */
     val cameraIp: String = "",
     val initTimeoutSeconds: Int = 60,
+    val profileType: CameraProfileType = CameraProfileType.COMPUTER_AP,
+    /** Free text for the log export: what the camera screen showed, etc. */
+    val testerNote: String = "",
+    /** Hex-dump the first 64 bytes of every packet (handshake packets are always dumped). */
+    val hexAllPackets: Boolean = false,
 )
 
 /**
@@ -30,6 +41,10 @@ class ProbePrefs(context: Context) {
         security = runCatching { WifiSecurity.valueOf(prefs.getString("security", null)!!) }.getOrDefault(WifiSecurity.WPA2),
         cameraIp = prefs.getString("cameraIp", "")!!,
         initTimeoutSeconds = prefs.getInt("initTimeout", 60),
+        profileType = runCatching { CameraProfileType.valueOf(prefs.getString("profileType", null)!!) }
+            .getOrDefault(CameraProfileType.COMPUTER_AP),
+        testerNote = prefs.getString("testerNote", "")!!,
+        hexAllPackets = prefs.getBoolean("hexAll", false),
     )
 
     fun save(s: ProbeSettings) {
@@ -40,6 +55,9 @@ class ProbePrefs(context: Context) {
             .putString("security", s.security.name)
             .putString("cameraIp", s.cameraIp)
             .putInt("initTimeout", s.initTimeoutSeconds)
+            .putString("profileType", s.profileType.name)
+            .putString("testerNote", s.testerNote)
+            .putBoolean("hexAll", s.hexAllPackets)
             .apply()
     }
 

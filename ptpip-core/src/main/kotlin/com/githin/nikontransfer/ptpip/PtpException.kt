@@ -20,6 +20,18 @@ sealed class PtpException(message: String, cause: Throwable? = null) : Exception
     class ConnectFailed(val stage: ConnectionStage, cause: Throwable) :
         PtpException("${stage.label} failed: ${cause.message ?: cause.javaClass.simpleName}", cause)
 
+    /**
+     * The host answered but actively refused the TCP connection (RST / ECONNREFUSED): it is
+     * reachable, but nothing listens on [port]. On Nikon bodies this usually means the camera
+     * is in a Wi-Fi mode that doesn't serve PTP/IP (e.g. "Connect to smart device").
+     */
+    class PortClosed(val stage: ConnectionStage, val host: String, val port: Int, cause: Throwable) :
+        PtpException("Camera reachable but not accepting PTP/IP connections on $host:$port (connection refused)", cause)
+
+    /** No route to the host at all (wrong subnet, network gone). */
+    class HostUnreachable(val stage: ConnectionStage, val host: String, cause: Throwable) :
+        PtpException("Camera $host is unreachable: ${cause.message ?: cause.javaClass.simpleName}", cause)
+
     /** The camera answered the handshake with InitFail. Often: pairing refused or not confirmed on camera. */
     class InitRejected(val stage: ConnectionStage, val reason: Long) :
         PtpException("Camera rejected ${stage.label}: ${InitFailReason.name(reason)} (0x%08X)".format(reason))
